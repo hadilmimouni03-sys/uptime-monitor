@@ -61,6 +61,7 @@ jobs:
           scan-ref: .
           scanners: vuln,secret,misconfig
           severity: HIGH,CRITICAL
+          exit-code: "1"
           format: table
           output: reports/trivy-fs.txt
       - if: always()
@@ -90,16 +91,19 @@ jobs:
           image-ref: ${{ env.IMAGE_NAME }}:latest
           severity: HIGH,CRITICAL
           ignore-unfixed: true
+          exit-code: "1"
           format: table
           output: trivy-image.txt
-      - run: cat trivy-image.txt
+      - if: always()
+        run: cat trivy-image.txt
       - run: docker save ${{ env.IMAGE_NAME }}:latest -o image.tar
       - uses: actions/upload-artifact@v7
         with:
           name: image
           path: image.tar
           retention-days: 1
-      - uses: actions/upload-artifact@v7
+      - if: always()
+        uses: actions/upload-artifact@v7
         with:
           name: trivy-image-report
           path: trivy-image.txt
