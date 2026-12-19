@@ -1,0 +1,193 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: uptime-monitor
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  test:
+    name: Lint & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Pytest
+        run: pytest -q --cov=app --cov-report=term --cov-report=xml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage.xml
+
+  sast:
+    name: SAST
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install bandit==1.8.0 semgrep
+      - name: Bandit
+        run: |
+          mkdir -p reports
+          bandit -r app -f html -o reports/bandit.html --exit-zero
+          bandit -r app -f json -o reports/bandit.json --exit-zero
+          bandit -r app -ll
+      - name: Semgrep
+        run: semgrep scan --config p/python --config p/security-audit --error --json --output reports/semgrep.json app
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          format: table
+          output: reports/trivy-fs.txt
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sast-reports
+          path: reports/
+
+  build:
+    name: Build image
+    needs: [test, sast]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:latest,${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:latest
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          output: trivy-image.txt
+      - run: cat trivy-image.txt
+      - run: docker save ${{ env.IMAGE_NAME }}:latest -o image.tar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image
+          path: image.tar
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trivy-image-report
+          path: trivy-image.txt
+
+  dast:
+    name: DAST (OWASP ZAP)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+      - run: docker load -i image.tar
+      - name: Start API
+        run: |
+          docker network create scan
+          docker run -d --name api --network scan ${{ env.IMAGE_NAME }}:latest
+          for _ in $(seq 1 30); do
+            docker exec api python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" && break
+            sleep 1
+          done
+      - name: ZAP API scan
+        run: |
+          mkdir -p reports && cp .zap/rules.tsv reports/zap-rules.tsv && chmod -R 777 reports
+          docker run --rm --network scan -v "$PWD/reports:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable zap-api-scan.py \
+            -t http://api:8000/openapi.json -f openapi \
+            -c zap-rules.tsv -r zap-report.html -J zap-report.json -I
+      - if: always()
+        run: docker logs api > reports/api.log 2>&1 || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dast-report
+          path: reports/
+
+  push:
+    name: Push to Docker Hub
+    needs: dast
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+      - run: docker load -i image.tar
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Tag and push
+        run: |
+          REPO=${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          SHORT_SHA=${GITHUB_SHA::7}
+          docker tag "${{ env.IMAGE_NAME }}:latest" "$REPO:latest"
+          docker tag "${{ env.IMAGE_NAME }}:latest" "$REPO:$SHORT_SHA"
+          docker push "$REPO:latest"
+          docker push "$REPO:$SHORT_SHA"
+
+  deploy:
+    name: Deploy to kind
+    needs: dast
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+      - run: docker load -i image.tar
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: uptime
+          config: kind-config.yaml
+      - run: kind load docker-image ${{ env.IMAGE_NAME }}:latest --name uptime
+      - name: Apply manifests
+        run: |
+          kubectl apply -k k8s
+          kubectl -n uptime rollout status deploy/uptime-monitor --timeout=120s
+          kubectl -n uptime rollout status deploy/jaeger --timeout=120s
+          kubectl -n uptime get pods,svc
+      - name: Smoke test
+        run: |
+          curl -fsS http://localhost:30080/health
+          curl -fsS -X POST http://localhost:30080/monitors \
+            -H "Content-Type: application/json" \
+            -d '{"name":"GitHub","url":"https://github.com"}'
+          curl -fsS -X POST http://localhost:30080/monitors/1/check
+          curl -fsS http://localhost:30080/metrics | grep monitor_up
+      - if: always()
+        run: kubectl -n uptime logs deploy/uptime-monitor --tail=50
