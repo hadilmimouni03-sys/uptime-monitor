@@ -34,7 +34,9 @@
             "uid": "prometheus"
           },
           "expr": "monitor_up",
-          "legendFormat": "{{name}}"
+          "legendFormat": "{{name}}",
+          "instant": true,
+          "range": false
         }
       ],
       "fieldConfig": {
