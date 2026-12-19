@@ -69,7 +69,8 @@ The image is built once and passed between jobs as an artifact, so the image tha
 - **SSRF protection:** an API that fetches user-supplied URLs can be abused to reach internal services (`localhost`, cluster IPs, cloud metadata at `169.254.169.254`). The hostname is resolved and rejected unless every address is globally routable (IPv4-mapped IPv6 addresses are unwrapped first). A first version validated the host and then let httpx resolve it again, which left a DNS rebinding window: the DNS answer could change between the check and the request. The fix in `app/safe_http.py` resolves once, validates, and connects to that exact IP while keeping the original hostname in the `Host` header and for TLS SNI, so certificates are still verified. Redirects are not followed and proxy environment variables are ignored.
 - **SAST:** Bandit and Semgrep (p/python, p/security-audit) reported no findings on the final code.
 - **DAST:** the first ZAP API scan passed 118 rules but raised 2 warnings: missing `X-Content-Type-Options` and `Cross-Origin-Resource-Policy` headers. I added a middleware that sets these (plus `X-Frame-Options` and `Cache-Control`), and the re-scan passed 120 rules with no warnings. The rules file `.zap/rules.tsv` now marks these checks as FAIL, so a regression breaks the pipeline.
-- **Container and cluster hardening:** non-root user, read-only root filesystem, all Linux capabilities dropped, no privilege escalation, seccomp `RuntimeDefault`, CPU/memory limits.
+- **Dependencies and image:** Trivy scans the repository (dependencies, secrets, Kubernetes and Dockerfile misconfigurations) and the built image. At first it only reported: a run on main showed 3 HIGH CVEs in Starlette 0.41.3 and 3 HIGH misconfigurations in the Jaeger manifest while the pipeline stayed green. I upgraded the dependencies, gave Jaeger a restricted security context, and set `exit-code: 1` on both scans so fixable HIGH/CRITICAL findings now fail the build.
+- **Container and cluster hardening:** non-root user, read-only root filesystem, all Linux capabilities dropped, no privilege escalation, seccomp `RuntimeDefault`, CPU/memory limits, for both the API and Jaeger.
 
 ## 7. Kubernetes setup
 
@@ -77,14 +78,7 @@ kind runs a single-node cluster. The kind config maps NodePort 30080 to the host
 
 ## 8. Evidence
 
-<!-- add screenshots here -->
-- Grafana dashboard
-- Jaeger trace of `/monitors/{id}/check`
-- Sample JSON logs
-- GitHub Actions run with all jobs green
-- Bandit / Semgrep / ZAP reports
-- `kubectl get pods,svc`
-- Docker Hub repository page
+Screenshots of the Grafana dashboard, Prometheus, a Jaeger trace, JSON logs, the pipeline run, the scan reports, the kind deployment and the Docker Hub image are in `docs/screenshots/` and in the README. The raw reports (Bandit, Semgrep, Trivy, ZAP) are attached to every workflow run as artifacts.
 
 ## 9. Lessons learned
 
@@ -93,6 +87,7 @@ kind runs a single-node cluster. The kind config maps NodePort 30080 to the host
 - **Real-world HTTP is messy.** Some sites (Wikipedia, for example) return 403 to clients without a proper User-Agent, which made healthy sites look down. Sending an explicit User-Agent reduced false negatives.
 - **Local environment surprises.** On my Windows machine, kubectl could not connect to the kind cluster because the antivirus HTTPS scanning was replacing the API server certificate. Recognising the Avast issuer on the certificate made the cause obvious.
 - **Validating input is not enough if it can change.** My first SSRF check resolved the hostname, approved it, and then httpx resolved it again for the real request. Testing against sites with expired, self-signed and wrong-host certificates confirmed that pinning the IP did not weaken TLS verification.
+- **A scan that never fails is only a report.** Trivy found CVEs for several runs and nobody noticed because the job stayed green. Security checks need an exit code to work as gates.
 - **DAST finds things SAST cannot.** Bandit and Semgrep were clean, but ZAP still found missing security headers, because that is a property of the running service, not of the source code.
 - **Mocking external calls.** Mocking HTTP with respx and DNS with a fake `getaddrinfo` keeps the tests fast and independent of the network, which matters in CI.
 
