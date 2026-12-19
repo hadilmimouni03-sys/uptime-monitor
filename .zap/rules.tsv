@@ -1,0 +1,6 @@
+10021	FAIL	(X-Content-Type-Options Header Missing)
+90004	FAIL	(Cross-Origin-Resource-Policy Header Missing or Invalid)
+10020	FAIL	(Anti-clickjacking Header)
+40018	FAIL	(SQL Injection)
+90020	FAIL	(Remote OS Command Injection)
+90034	FAIL	(Cloud Metadata Potentially Exposed)
