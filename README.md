@@ -17,13 +17,16 @@ Built with FastAPI. The repo also contains the Docker setup, Kubernetes manifest
 | GET | `/metrics` | Prometheus metrics |
 | GET | `/docs` | Swagger UI |
 
-Only public hosts are accepted. URLs that resolve to private, loopback or link-local addresses (`localhost`, `10.x`, `169.254.169.254`...) are rejected to prevent SSRF, and redirects are not followed.
+Only public hosts are accepted. URLs that resolve to private, loopback, link-local or any other non-global address (`localhost`, `10.x`, `169.254.169.254`, `::ffff:127.0.0.1`...) are rejected to prevent SSRF, and redirects are not followed.
+
+To protect against DNS rebinding, each check resolves the host once, validates every returned address, and then connects to that exact IP. The original hostname is still sent in the `Host` header and used for TLS (SNI and certificate verification), so HTTPS works normally.
 
 ## Project structure
 
 ```
 app/
   main.py            API routes and check logic
+  safe_http.py       DNS validation and IP-pinned HTTP client
   observability.py   JSON logging, metrics, tracing
 tests/               pytest suite (outbound HTTP is mocked with respx)
 k8s/                 Kubernetes manifests (kustomize)

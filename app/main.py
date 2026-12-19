@@ -1,9 +1,7 @@
-import ipaddress
-import socket
 import time
 from datetime import UTC, datetime
 from itertools import count
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -11,6 +9,7 @@ from prometheus_client import Gauge, Histogram
 from pydantic import BaseModel, Field, HttpUrl
 
 from app.observability import logger, setup_observability
+from app.safe_http import UnsafeTargetError, pinned_get, resolve_public
 
 app = FastAPI(title="Uptime Monitor API", version="1.0.0")
 setup_observability(app)
@@ -43,19 +42,6 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
-def is_public_host(url: str) -> bool:
-    host = urlparse(url).hostname
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except (socket.gaierror, UnicodeError):
-        return False
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return False
-    return True
-
-
 def get_monitor(monitor_id: int) -> dict:
     monitor = monitors.get(monitor_id)
     if not monitor:
@@ -82,9 +68,11 @@ def health():
 @app.post("/monitors", status_code=201)
 def create_monitor(data: MonitorIn):
     url = str(data.url)
-    if not is_public_host(url):
-        logger.warning("monitor_rejected", url=url, reason="non-public host")
-        raise HTTPException(status_code=400, detail="URL must point to a public host")
+    try:
+        resolve_public(urlsplit(url).hostname)
+    except UnsafeTargetError as exc:
+        logger.warning("monitor_rejected", url=url, reason=str(exc))
+        raise HTTPException(status_code=400, detail="URL must point to a public host") from exc
     monitor_id = next(ids)
     monitors[monitor_id] = {
         "id": monitor_id,
@@ -122,13 +110,14 @@ def delete_monitor(monitor_id: int):
 @app.post("/monitors/{monitor_id}/check")
 def check_monitor(monitor_id: int):
     monitor = get_monitor(monitor_id)
-    if not is_public_host(monitor["url"]):
-        raise HTTPException(status_code=400, detail="URL no longer resolves to a public host")
     start = time.perf_counter()
     result = {"checked_at": datetime.now(UTC).isoformat()}
     try:
-        response = httpx.get(monitor["url"], timeout=TIMEOUT, headers=HEADERS, follow_redirects=False)
+        response = pinned_get(monitor["url"], TIMEOUT, HEADERS)
         result.update(up=response.status_code < 400, status_code=response.status_code)
+    except UnsafeTargetError as exc:
+        logger.warning("monitor_check_blocked", monitor_id=monitor_id, url=monitor["url"], reason=str(exc))
+        raise HTTPException(status_code=400, detail="URL no longer resolves to a public host") from exc
     except httpx.HTTPError as exc:
         result.update(up=False, status_code=None, error=type(exc).__name__)
     elapsed = time.perf_counter() - start
