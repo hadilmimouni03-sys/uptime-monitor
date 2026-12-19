@@ -4,7 +4,7 @@
 
 The service is a small uptime monitor: users register URLs, trigger checks, and get back whether each target is up, its HTTP status and its response time. I picked this subject because it fits the DevOps theme. The application is a monitoring tool itself, so its custom metrics (target status, check latency) give a dashboard that actually means something, and the outgoing HTTP calls produce traces with more than one span.
 
-The backend logic is in `app/main.py` (about 130 lines). Logging, metrics and tracing setup is kept in a separate module, `app/observability.py`.
+The backend logic is in `app/main.py` (about 130 lines). The IP-pinned HTTP client is in `app/safe_http.py`, and logging, metrics and tracing setup is in `app/observability.py`.
 
 ## 2. Architecture
 
@@ -66,7 +66,7 @@ The image is built once and passed between jobs as an artifact, so the image tha
 
 ## 6. Security
 
-- **SSRF protection:** an API that fetches user-supplied URLs can be abused to reach internal services (`localhost`, cluster IPs, cloud metadata at `169.254.169.254`). The hostname is resolved and rejected if any address is private, loopback, link-local, reserved or multicast. The check is repeated before each request, and redirects are not followed, so a public URL cannot redirect to an internal one.
+- **SSRF protection:** an API that fetches user-supplied URLs can be abused to reach internal services (`localhost`, cluster IPs, cloud metadata at `169.254.169.254`). The hostname is resolved and rejected unless every address is globally routable (IPv4-mapped IPv6 addresses are unwrapped first). A first version validated the host and then let httpx resolve it again, which left a DNS rebinding window: the DNS answer could change between the check and the request. The fix in `app/safe_http.py` resolves once, validates, and connects to that exact IP while keeping the original hostname in the `Host` header and for TLS SNI, so certificates are still verified. Redirects are not followed and proxy environment variables are ignored.
 - **SAST:** Bandit and Semgrep (p/python, p/security-audit) reported no findings on the final code.
 - **DAST:** the first ZAP API scan passed 118 rules but raised 2 warnings: missing `X-Content-Type-Options` and `Cross-Origin-Resource-Policy` headers. I added a middleware that sets these (plus `X-Frame-Options` and `Cache-Control`), and the re-scan passed 120 rules with no warnings. The rules file `.zap/rules.tsv` now marks these checks as FAIL, so a regression breaks the pipeline.
 - **Container and cluster hardening:** non-root user, read-only root filesystem, all Linux capabilities dropped, no privilege escalation, seccomp `RuntimeDefault`, CPU/memory limits.
@@ -92,6 +92,7 @@ kind runs a single-node cluster. The kind config maps NodePort 30080 to the host
 - **Metric label design.** The first version labelled metrics only by monitor name. Two monitors with the same name would have shared one time series, and deleting one would have removed the other's data. Adding the id as a label fixed it.
 - **Real-world HTTP is messy.** Some sites (Wikipedia, for example) return 403 to clients without a proper User-Agent, which made healthy sites look down. Sending an explicit User-Agent reduced false negatives.
 - **Local environment surprises.** On my Windows machine, kubectl could not connect to the kind cluster because the antivirus HTTPS scanning was replacing the API server certificate. Recognising the Avast issuer on the certificate made the cause obvious.
+- **Validating input is not enough if it can change.** My first SSRF check resolved the hostname, approved it, and then httpx resolved it again for the real request. Testing against sites with expired, self-signed and wrong-host certificates confirmed that pinning the IP did not weaken TLS verification.
 - **DAST finds things SAST cannot.** Bandit and Semgrep were clean, but ZAP still found missing security headers, because that is a property of the running service, not of the source code.
 - **Mocking external calls.** Mocking HTTP with respx and DNS with a fake `getaddrinfo` keeps the tests fast and independent of the network, which matters in CI.
 
