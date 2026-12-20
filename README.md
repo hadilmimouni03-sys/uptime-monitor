@@ -71,7 +71,7 @@ docker run -p 8000:8000 uptime-monitor
 Or pull the published image:
 
 ```bash
-docker pull <dockerhub-user>/uptime-monitor:latest
+docker pull hadil003/uptime-monitor:latest
 ```
 
 ### Full stack with Docker Compose
@@ -145,11 +145,57 @@ The Grafana dashboard is provisioned automatically and shows target status, requ
 
 - **SAST:** Bandit and Semgrep run on every push and PR, plus a Trivy scan of the repository (dependencies, secrets, misconfigurations).
 - **Image scan:** Trivy scans the built image for HIGH/CRITICAL CVEs.
+
+Semgrep, the ZAP FAIL rules and both Trivy scans (fixable HIGH/CRITICAL only) fail the pipeline when they find something.
 - **DAST:** OWASP ZAP runs an API scan against the running container using the OpenAPI spec.
 
 Reports are uploaded as artifacts on each workflow run (`sast-reports`, `trivy-image-report`, `dast-report`).
 
 The container runs as a non-root user, and in Kubernetes the pod has a read-only root filesystem with all capabilities dropped.
+
+## Screenshots
+
+**Grafana dashboard**: target status, request rate, p95 latency, errors and check latency
+
+![Grafana dashboard](docs/screenshots/grafana-dashboard.png)
+
+**Prometheus**: `monitor_up` per target and request rate per route
+
+![Prometheus](docs/screenshots/prometheus.png)
+
+**Jaeger**: a check request with the child span for the outgoing call
+
+![Jaeger trace](docs/screenshots/jaeger-trace.png)
+
+**JSON logs** with `trace_id` and `span_id`
+
+![Logs](docs/screenshots/logs.png)
+
+**Metrics endpoint**
+
+![Metrics](docs/screenshots/metrics.png)
+
+**CI/CD run on main**
+
+![GitHub Actions](docs/screenshots/github-actions.png)
+
+**Security scans**: Bandit, Semgrep, Trivy and the OWASP ZAP report
+
+![Scan results](docs/screenshots/scans.png)
+
+![ZAP report](docs/screenshots/zap-report.png)
+
+**Kubernetes (kind)** running the image from Docker Hub
+
+![Kubernetes](docs/screenshots/kubernetes.png)
+
+**Docker Hub image**
+
+![Docker Hub](docs/screenshots/dockerhub-pull.png)
+
+**Swagger UI**
+
+![Swagger](docs/screenshots/swagger.png)
 
 ## Kubernetes (kind)
 
@@ -173,7 +219,7 @@ kubectl -n uptime port-forward svc/jaeger 16686:16686
 To run the Docker Hub image instead of the local one:
 
 ```bash
-kubectl -n uptime set image deploy/uptime-monitor api=<dockerhub-user>/uptime-monitor:latest
+kubectl -n uptime set image deploy/uptime-monitor api=hadil003/uptime-monitor:latest
 ```
 
 Delete the cluster with `kind delete cluster --name uptime`.
